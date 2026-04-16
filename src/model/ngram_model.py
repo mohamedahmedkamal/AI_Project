@@ -174,6 +174,39 @@ class NGramModel:
         unigram_candidates = self.probabilities.get("1gram", {})
         return dict(unigram_candidates)
 
+    def next_word_probability(self, context: list[str], word: str) -> float:
+        """Return a non-zero backoff probability whenever supported by the model.
+
+        Args:
+            context: The normalized context words that precede the target word.
+            word: Candidate next word whose probability should be estimated.
+
+        Returns:
+            The backoff probability for the target word. Falls back to unigram
+            probability when higher-order contexts do not contain the word.
+        """
+
+        if not self.probabilities:
+            raise ValueError("Model probabilities are not loaded or trained")
+
+        normalized_context = self._normalize_context(context)
+        normalized_word = self._normalize_token(word)
+        max_order = min(self.ngram_order, len(normalized_context) + 1)
+
+        for order in range(max_order, 1, -1):
+            context_length = order - 1
+            context_key = " ".join(normalized_context[-context_length:])
+            candidates = self.probabilities.get(f"{order}gram", {}).get(context_key)
+            if candidates is None:
+                continue
+
+            probability = float(candidates.get(normalized_word, 0.0))
+            if probability > 0:
+                return probability
+
+        unigram_candidates = self.probabilities.get("1gram", {})
+        return float(unigram_candidates.get(normalized_word, 0.0))
+
     def _build_probabilities(
         self,
         tokens: list[str],
@@ -185,10 +218,12 @@ class NGramModel:
             str,
             dict[str, float] | dict[str, dict[str, float]],
         ] = {}
+        vocab_list = sorted(self.vocabulary)
         total_tokens = len(tokens)
+        smoothed_denominator = total_tokens + len(vocab_list)
         probability_tables["1gram"] = {
-            token: count / total_tokens
-            for token, count in sorted(unigram_counts.items())
+            token: (unigram_counts.get(token, 0) + 1) / smoothed_denominator
+            for token in vocab_list
         }
 
         for order in range(2, self.ngram_order + 1):
@@ -219,6 +254,11 @@ class NGramModel:
         """Map context words outside the vocabulary to <UNK>."""
 
         return [token if token in self.vocabulary else "<UNK>" for token in context]
+
+    def _normalize_token(self, token: str) -> str:
+        """Map a single token outside the vocabulary to <UNK>."""
+
+        return token if token in self.vocabulary else "<UNK>"
 
 
 def main() -> None:

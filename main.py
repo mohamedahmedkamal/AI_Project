@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,7 +14,6 @@ from src.data_prep.normalizer import Normalizer
 from src.evaluation.evaluator import Evaluator
 from src.inference.predictor import Predictor
 from src.model.ngram_model import NGramModel
-from src.ui.app import PredictorUI
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class AppConfig:
     top_k: int
     ngram_order: int
     log_level: str
+    coverage_threshold: float
 
 
 def parse_args() -> argparse.Namespace:
@@ -93,6 +95,10 @@ def load_config(project_root: Path) -> AppConfig:
         top_k=_parse_positive_int("TOP_K", os.environ["TOP_K"]),
         ngram_order=_parse_positive_int("NGRAM_ORDER", os.environ["NGRAM_ORDER"]),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
+        coverage_threshold=_parse_percentage(
+            "COVERAGE_THRESHOLD",
+            os.getenv("COVERAGE_THRESHOLD", "98"),
+        ),
     )
 
 
@@ -184,10 +190,17 @@ def run_evaluation(config: AppConfig) -> None:
     print(f"Perplexity: {result['perplexity']:.2f}")
     print(f"Words evaluated: {result['words_evaluated']:,}")
     print(f"Words skipped (zero probability): {result['words_skipped']:,}")
+    print(f"Coverage: {result['coverage_percent']:.2f}%")
+
+    if result["coverage_percent"] < config.coverage_threshold:
+        raise ValueError(
+            "Coverage below threshold: "
+            f"{result['coverage_percent']:.2f}% < {config.coverage_threshold:.2f}%"
+        )
 
 
 def run_ui(config: AppConfig) -> None:
-    """Launch the predictor UI entry flow.
+    """Launch the Streamlit browser interface.
 
     Args:
         config: Validated application configuration.
@@ -196,9 +209,13 @@ def run_ui(config: AppConfig) -> None:
         None.
     """
 
-    predictor = build_predictor(config)
-    ui = PredictorUI(predictor=predictor)
-    ui.run_cli()
+    del config  # Config is loaded in the Streamlit app process.
+    project_root = Path(__file__).resolve().parent
+    app_path = project_root / "src" / "ui" / "app.py"
+    command = [sys.executable, "-m", "streamlit", "run", str(app_path)]
+    completed = subprocess.run(command, check=False)
+    if completed.returncode != 0:
+        raise ValueError("Failed to launch Streamlit UI")
 
 
 def build_predictor(config: AppConfig) -> Predictor:
@@ -239,6 +256,19 @@ def _parse_positive_int(name: str, raw_value: str) -> int:
 
     if value < 1:
         raise ValueError(f"{name} must be at least 1, got: {value}")
+    return value
+
+
+def _parse_percentage(name: str, raw_value: str) -> float:
+    """Parse and validate a percentage value in the range [0, 100]."""
+
+    try:
+        value = float(raw_value)
+    except ValueError as error:
+        raise ValueError(f"{name} must be numeric, got: {raw_value}") from error
+
+    if value < 0 or value > 100:
+        raise ValueError(f"{name} must be between 0 and 100, got: {value}")
     return value
 
 
