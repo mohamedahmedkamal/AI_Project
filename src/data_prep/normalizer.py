@@ -6,7 +6,7 @@ from typing import Iterable
 
 
 class Normalizer:
-    """Normalize raw text and training corpora into a shared token format."""
+    """Normalize raw text and corpora for training, inference, and evaluation."""
 
     _NON_LETTER_PATTERN = re.compile(r"[^a-z\s]+")
     _WHITESPACE_PATTERN = re.compile(r"\s+")

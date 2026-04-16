@@ -72,6 +72,18 @@ python main.py --step predict --text "holmes looked at"
 
 Type `quit` to leave the interactive predictor.
 
+Run evaluation (extra credit):
+
+```powershell
+python main.py --step evaluate
+```
+
+Run UI mode (extra credit):
+
+```powershell
+python main.py --step ui
+```
+
 ## Output Files
 
 After training, the configured output paths will contain:
@@ -86,4 +98,25 @@ Use this command for a lightweight syntax check:
 
 ```powershell
 python -m compileall main.py src
+```
+
+Run tests (extra credit):
+
+```powershell
+pytest tests/
+```
+
+## Extra Credit Configuration
+
+If you run evaluation, add these values in `config/.env`:
+
+```env
+EVAL_RAW_DIR=data/raw/eval/
+EVAL_TOKENS=data/processed/eval_tokens.txt
+```
+
+Optional logging level:
+
+```env
+LOG_LEVEL=INFO
 ```
