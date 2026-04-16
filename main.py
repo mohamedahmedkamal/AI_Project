@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,8 +9,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from src.data_prep.normalizer import Normalizer
+from src.evaluation.evaluator import Evaluator
 from src.inference.predictor import Predictor
 from src.model.ngram_model import NGramModel
+from src.ui.app import PredictorUI
 
 
 @dataclass(frozen=True)
@@ -20,9 +23,12 @@ class AppConfig:
     train_tokens: Path
     model_path: Path
     vocab_path: Path
+    eval_raw_dir: Path | None
+    eval_tokens: Path | None
     unk_threshold: int
     top_k: int
     ngram_order: int
+    log_level: str
 
 
 def parse_args() -> argparse.Namespace:
@@ -35,9 +41,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="N-gram next-word predictor")
     parser.add_argument(
         "--step",
-        choices=["train", "predict"],
+        choices=["train", "predict", "evaluate", "ui"],
         required=True,
-        help="Run model training or interactive prediction.",
+        help="Run model training, prediction, evaluation, or UI mode.",
     )
     parser.add_argument(
         "--text",
@@ -73,14 +79,20 @@ def load_config(project_root: Path) -> AppConfig:
         missing = ", ".join(missing_keys)
         raise ValueError(f"Missing required config values in {env_path}: {missing}")
 
+    eval_raw_dir_value = os.getenv("EVAL_RAW_DIR")
+    eval_tokens_value = os.getenv("EVAL_TOKENS")
+
     return AppConfig(
         train_raw_dir=_resolve_path(project_root, os.environ["TRAIN_RAW_DIR"]),
         train_tokens=_resolve_path(project_root, os.environ["TRAIN_TOKENS"]),
         model_path=_resolve_path(project_root, os.environ["MODEL"]),
         vocab_path=_resolve_path(project_root, os.environ["VOCAB"]),
+        eval_raw_dir=_resolve_path(project_root, eval_raw_dir_value) if eval_raw_dir_value else None,
+        eval_tokens=_resolve_path(project_root, eval_tokens_value) if eval_tokens_value else None,
         unk_threshold=_parse_positive_int("UNK_THRESHOLD", os.environ["UNK_THRESHOLD"]),
         top_k=_parse_positive_int("TOP_K", os.environ["TOP_K"]),
         ngram_order=_parse_positive_int("NGRAM_ORDER", os.environ["NGRAM_ORDER"]),
+        log_level=os.getenv("LOG_LEVEL", "INFO"),
     )
 
 
@@ -94,14 +106,17 @@ def run_training(config: AppConfig) -> None:
         None.
     """
 
+    logger = logging.getLogger(__name__)
     normalizer = Normalizer()
     model = NGramModel(
         ngram_order=config.ngram_order,
         unk_threshold=config.unk_threshold,
     )
 
+    logger.info("Loading and normalizing training corpus")
     tokens = normalizer.load_training_tokens(config.train_raw_dir)
     normalizer.write_tokens(tokens, config.train_tokens)
+    logger.info("Training n-gram model")
     model.train(tokens)
     model.save_model(config.model_path, config.vocab_path)
 
@@ -137,6 +152,53 @@ def run_prediction(config: AppConfig, text: str | None = None) -> None:
 
         predictions = predictor.predict_next(user_input)
         print(f"Predictions: {predictions}")
+
+
+def run_evaluation(config: AppConfig) -> None:
+    """Evaluate perplexity over the configured evaluation corpus.
+
+    Args:
+        config: Validated application configuration.
+
+    Returns:
+        None.
+    """
+
+    if config.eval_raw_dir is None or config.eval_tokens is None:
+        raise ValueError(
+            "EVAL_RAW_DIR and EVAL_TOKENS must be set in config/.env to run evaluation"
+        )
+
+    normalizer = Normalizer()
+    model = NGramModel(
+        ngram_order=config.ngram_order,
+        unk_threshold=config.unk_threshold,
+    )
+    model.load(config.model_path, config.vocab_path)
+
+    eval_tokens = normalizer.load_training_tokens(config.eval_raw_dir)
+    normalizer.write_tokens(eval_tokens, config.eval_tokens)
+
+    evaluator = Evaluator(model=model, normalizer=normalizer)
+    result = evaluator.run(eval_tokens)
+    print(f"Perplexity: {result['perplexity']:.2f}")
+    print(f"Words evaluated: {result['words_evaluated']:,}")
+    print(f"Words skipped (zero probability): {result['words_skipped']:,}")
+
+
+def run_ui(config: AppConfig) -> None:
+    """Launch the predictor UI entry flow.
+
+    Args:
+        config: Validated application configuration.
+
+    Returns:
+        None.
+    """
+
+    predictor = build_predictor(config)
+    ui = PredictorUI(predictor=predictor)
+    ui.run_cli()
 
 
 def build_predictor(config: AppConfig) -> Predictor:
@@ -188,12 +250,37 @@ def main() -> None:
 
     try:
         config = load_config(project_root)
+        _configure_logging(config.log_level)
         if args.step == "train":
             run_training(config)
+        elif args.step == "evaluate":
+            run_evaluation(config)
+        elif args.step == "ui":
+            run_ui(config)
         else:
             run_prediction(config, text=args.text)
     except (FileNotFoundError, ValueError) as error:
         print(f"Error: {error}")
+
+
+def _configure_logging(log_level: str) -> None:
+    """Set up global logging based on the configured log level.
+
+    Args:
+        log_level: Desired root logging level.
+
+    Returns:
+        None.
+    """
+
+    numeric_level = getattr(logging, log_level.upper(), None)
+    if not isinstance(numeric_level, int):
+        raise ValueError(f"Invalid LOG_LEVEL value: {log_level}")
+
+    logging.basicConfig(
+        level=numeric_level,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
 
 
 if __name__ == "__main__":
